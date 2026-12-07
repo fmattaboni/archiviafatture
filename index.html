@@ -1,0 +1,136 @@
+<!DOCTYPE html><html lang="it"><head><meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<title>Fatture Pro Loco</title><link rel="manifest" href="manifest.json"><meta name="theme-color" content="#1d5c45">
+<link rel="icon" href="icon-192.png">
+<style>
+:root{--g:#1d5c45;--bg:#eef2f0;--ink:#14201a;--ln:#b9c7c0}
+*{box-sizing:border-box}body{margin:0;font:17px/1.4 "Avenir Next","Segoe UI",system-ui,sans-serif;background:var(--bg);color:var(--ink)}
+header{background:var(--g);color:#fff;padding:12px 16px;display:flex;justify-content:space-between;align-items:center;position:sticky;top:0;z-index:5}
+header small{color:#cfe3d9}
+main{max-width:620px;margin:0 auto;padding:14px}
+section.b{background:#fff;border:1px solid var(--ln);border-radius:10px;padding:14px;margin-bottom:14px}
+label{display:block;font-weight:600;margin:12px 0 4px}label:first-child{margin-top:0}
+input,select,textarea,button{font:inherit;width:100%;padding:14px;border:1.5px solid var(--ln);border-radius:10px;background:#fff;color:var(--ink)}
+button{background:var(--g);color:#fff;border:0;font-weight:700;margin-top:8px}
+button.s{background:#dcebe4;color:var(--g)}button#sv{background:#c8590a;margin-top:18px;font-size:19px}
+.row{display:flex;gap:8px}.row>*{flex:1}
+#pages{display:grid;grid-template-columns:repeat(3,1fr);gap:8px;margin-top:10px}
+.pg{position:relative}.pg img{width:100%;border-radius:6px;border:1px solid var(--ln)}
+.pg b{position:absolute;top:3px;right:3px;background:#a32;color:#fff;border-radius:50%;width:28px;height:28px;text-align:center;line-height:28px}
+#ov,#md{position:fixed;inset:0;background:#000a;display:none;align-items:center;justify-content:center;z-index:9;padding:20px;color:#fff;text-align:center;font-weight:600}
+.box{background:#fff;color:var(--ink);border-radius:12px;padding:18px;max-width:420px;width:100%;text-align:left;font-weight:400}
+.box h3{margin:0 0 8px}.hide{display:none!important}small{color:#55645c}a{color:var(--g)}
+</style></head><body>
+<header><b>Fatture Pro Loco</b><span id="usr" class="hide"><small id="em"></small> <button id="bm" style="width:auto;padding:6px 14px;margin:0 0 0 8px;background:#ffffff30">Menu</button></span></header>
+<main>
+<section id="login" class="b hide"><p>Accedi con il tuo account Google per registrare le fatture.</p><button id="bl">Accedi con Google</button></section>
+<div id="app" class="hide">
+<section class="b"><label for="yr">Anno</label><select id="yr"></select><small id="st"></small></section>
+<section class="b"><b>Documento</b>
+<div class="row"><button class="s" id="bc">Scatta foto</button><button class="s" id="bu">Carica file</button></div>
+<input type="file" id="fc" accept="image/*" capture="environment" class="hide"><input type="file" id="fu" accept="image/*,application/pdf" multiple class="hide">
+<div id="pages"></div></section>
+<section class="b"><label for="ev">Evento</label><select id="ev"></select>
+<label for="dt">Data fattura</label><input type="date" id="dt">
+<label for="fo">Fornitore</label><input id="fo" list="fl" autocomplete="off"><datalist id="fl"></datalist>
+<label for="de">Descrizione</label><textarea id="de" rows="2"></textarea>
+<label for="im">Importo</label><input id="im" inputmode="decimal" placeholder="€ 0,00">
+<button id="sv">Salva fattura</button></section>
+</div></main>
+<div id="ov"><div id="ovt"></div></div><div id="md"><div class="box" id="mb"></div></div>
+<script src="https://accounts.google.com/gsi/client"></script>
+<script src="https://apis.google.com/js/api.js"></script>
+<script src="https://cdnjs.cloudflare.com/ajax/libs/jspdf/2.5.1/jspdf.umd.min.js"></script>
+<script>
+// ====== CONFIGURAZIONE: sostituisci i 3 valori ======
+const C={ID:'INSERISCI_CLIENT_ID.apps.googleusercontent.com',KEY:'INSERISCI_API_KEY',APP:'INSERISCI_NUMERO_PROGETTO'};
+// ====================================================
+const SC='openid email profile https://www.googleapis.com/auth/drive.file';
+const $=i=>document.getElementById(i),FO='application/vnd.google-apps.folder',SH='application/vnd.google-apps.spreadsheet';
+const D='https://www.googleapis.com/drive/v3/files',S='https://sheets.googleapis.com/v4/spreadsheets/';
+let tok,exp=0,email,cfg,pages=[],pdfFile,tc,pend;
+const ls=(k,v)=>v===undefined?JSON.parse(localStorage.getItem(k)||'null'):localStorage.setItem(k,JSON.stringify(v));
+const save=()=>ls('cfg:'+email,cfg);
+const esc=s=>String(s).replace(/[&<>"']/g,c=>'&#'+c.charCodeAt(0)+';');
+const busy=m=>{$('ov').style.display=m?'flex':'none';$('ovt').textContent=m||''};
+const err=e=>{busy();return modal('<h3>Qualcosa non ha funzionato</h3><p>'+esc(e.message||e.type||e.error||JSON.stringify(e))+'</p>',[['OK',0]])};
+function modal(h,b){return new Promise(r=>{$('mb').innerHTML=h+b.map((x,i)=>`<button class="${x[2]||''}" data-i="${i}">${x[0]}</button>`).join('');$('md').style.display='flex';$('mb').onclick=e=>{const i=e.target.dataset.i;if(i===undefined)return;$('md').style.display='none';r(b[i][1])}})}
+// ---- autenticazione ----
+async function auth(o){const r=await new Promise((a,b)=>{pend=[a,b];tc.requestAccessToken(o)});tok=r.access_token;exp=Date.now()+(r.expires_in-60)*1000;
+ email=(await(await fetch('https://www.googleapis.com/oauth2/v3/userinfo',{headers:{Authorization:'Bearer '+tok}})).json()).email;ls('sess',{email,tok,exp})}
+const ensure=()=>Date.now()<exp?0:auth({prompt:'',hint:email});
+async function api(u,o={}){await ensure();const r=await fetch(u,{method:o.method,body:o.json?JSON.stringify(o.json):o.body,headers:{Authorization:'Bearer '+tok,...(o.json?{'Content-Type':'application/json'}:{})}});
+ if(!r.ok)throw new Error((await r.json().catch(()=>({}))).error?.message||'Errore '+r.status);return r.status==204?null:r.json()}
+function showLogin(){$('app').classList.add('hide');$('usr').classList.add('hide');$('login').classList.remove('hide')}
+const logout=()=>{localStorage.removeItem('sess');tok=email=null;exp=0;showLogin()};
+// ---- Drive / Sheets ----
+const find=async(n,p,m)=>(await api(`${D}?q=${encodeURIComponent(`name='${n}' and '${p}' in parents and mimeType='${m}' and trashed=false`)}&fields=files(id)`)).files[0]?.id;
+const mk=async(n,p,m)=>(await api(D+'?fields=id',{method:'POST',json:{name:n,mimeType:m,parents:[p]}})).id;
+async function pick(t){await ensure();return new Promise(res=>{const v=new google.picker.DocsView(t=='f'?google.picker.ViewId.FOLDERS:google.picker.ViewId.SPREADSHEETS);
+ if(t=='f')v.setIncludeFolders(true).setSelectFolderEnabled(true);
+ new google.picker.PickerBuilder().setAppId(C.APP).setDeveloperKey(C.KEY).setOAuthToken(tok).setLocale('it').addView(v)
+ .setCallback(d=>{if(d.action=='picked')res(d.docs[0]);else if(d.action=='cancel')res(null)}).build().setVisible(true)})}
+async function setupRoot(){const c=await modal('<h3>Cartella di lavoro</h3><p>Scegli la cartella Drive che conterrà le cartelle degli anni (2026, 2027…). In alternativa la creo io.</p>',[['Scegli cartella esistente','p'],['Crea "Pro Loco Fatture"','n'],['Annulla','x','s']]);
+ if(c=='x')return;try{if(c=='n'){cfg.root=await mk('Pro Loco Fatture','root',FO);cfg.auto=1}else{const f=await pick('f');if(!f)return;cfg.root=f.id;cfg.auto=0}cfg.y={};save();return 1}catch(e){err(e)}}
+async function setEv(){await modal('<h3>Elenco eventi</h3><p>Serve un Foglio Google con una colonna intitolata <b>Descrizione evento</b> (cella A1) e, sotto, tutti i nomi degli eventi, uno per riga.</p>',[['Seleziona il foglio','go']]);
+ const f=await pick('s');if(f){cfg.ev=f.id;save();return 1}}
+async function newSheet(p){const id=await mk('Riepilogo spese',p,SH),f=(r,n,fm)=>({repeatCell:{range:{sheetId:0,...r},cell:{userEnteredFormat:fm},fields:'userEnteredFormat'+n}});
+ await api(S+id+':batchUpdate',{method:'POST',json:{requests:[{updateSheetProperties:{properties:{sheetId:0,title:'Riepilogo',gridProperties:{frozenRowCount:1}},fields:'title,gridProperties.frozenRowCount'}},
+ f({startRowIndex:1,startColumnIndex:0,endColumnIndex:1},'.numberFormat',{numberFormat:{type:'DATE',pattern:'dd/mm/yyyy'}}),
+ f({startRowIndex:1,startColumnIndex:4,endColumnIndex:5},'.numberFormat',{numberFormat:{type:'CURRENCY',pattern:'#,##0.00 "€"'}}),
+ f({endRowIndex:1},'.textFormat',{textFormat:{bold:true}})]}});
+ await api(S+id+'/values/Riepilogo!A1:F1?valueInputOption=RAW',{method:'PUT',json:{values:[['Data fattura','Nome evento','Nome fornitore','Descrizione','Importo','Link PDF']]}});return id}
+async function year(y){const Y=cfg.y[y]=cfg.y[y]||{};
+ if(!Y.f){Y.f=await find(y,cfg.root,FO);if(!Y.f){const c=cfg.auto?'n':await modal(`<h3>Cartella ${y}</h3><p>Non trovo una cartella ${y} collegata all'app. Se esiste già in Drive collegala, altrimenti la creo.</p>`,[['Collega cartella esistente','l'],['Crea nuova','n'],['Annulla','x','s']]);
+  if(c=='x')return;if(c=='l'){const f=await pick('f');if(!f)return;Y.f=f.id}else Y.f=await mk(y,cfg.root,FO)}}
+ Y.a=Y.a||await find('Archivio fatture',Y.f,FO)||await mk('Archivio fatture',Y.f,FO);
+ Y.s=Y.s||await find('Riepilogo spese',Y.f,SH)||await newSheet(Y.f);save();return Y}
+async function lists(){const e=await api(S+cfg.ev+'/values/A:A'),v=(e.values||[]).map(r=>(r[0]||'').trim());
+ if((v[0]||'').toLowerCase()!='descrizione evento')throw new Error('Nel foglio eventi la cella A1 deve contenere "Descrizione evento".');
+ $('ev').innerHTML=[...new Set(v.slice(1).filter(Boolean))].map(x=>`<option>${esc(x)}</option>`).join('');
+ const s=new Set;for(const k in cfg.y)if(cfg.y[k].s)try{((await api(S+cfg.y[k].s+'/values/Riepilogo!C2:C')).values||[]).forEach(r=>r[0]&&s.add(r[0].trim()))}catch{}
+ $('fl').innerHTML=[...s].sort().map(x=>`<option value="${esc(x)}">`).join('')}
+async function init(){const y=$('yr').value;busy('Preparo l\'anno '+y+'…');try{const Y=await year(y);if(!Y){busy();return}await lists();busy();
+ $('st').innerHTML=`<a href="https://drive.google.com/drive/folders/${Y.f}" target="_blank">Cartella ${y}</a> · <a href="https://docs.google.com/spreadsheets/d/${Y.s}" target="_blank">Riepilogo spese</a>`}
+ catch(e){if(/not found/i.test(e.message))delete cfg.y[y];save();err(e)}}
+async function boot(){$('login').classList.add('hide');$('usr').classList.remove('hide');$('em').textContent=email;cfg=ls('cfg:'+email)||{y:{}};
+ if(!cfg.root&&!await setupRoot()||!cfg.ev&&!await setEv())return logout();
+ const y0=new Date().getFullYear();$('yr').innerHTML=[y0+1,y0,y0-1,y0-2,y0-3].map(y=>`<option ${y==y0?'selected':''}>${y}</option>`).join('');
+ $('dt').valueAsDate=new Date();$('app').classList.remove('hide');init()}
+// ---- documento ----
+async function addFiles(fl){for(const f of fl){if(f.type=='application/pdf'){pdfFile=f;pages=[]}else{pdfFile=null;const b=await createImageBitmap(f,{imageOrientation:'from-image'}),k=Math.min(1,1800/Math.max(b.width,b.height)),c=document.createElement('canvas');
+ c.width=b.width*k;c.height=b.height*k;c.getContext('2d').drawImage(b,0,0,c.width,c.height);pages.push({u:c.toDataURL('image/jpeg',.8),w:c.width,h:c.height})}}render()}
+function render(){$('pages').innerHTML=pdfFile?`<div class="pg">${esc(pdfFile.name)}<b data-x="p">✕</b></div>`:pages.map((p,i)=>`<div class="pg"><img src="${p.u}" alt="Pagina ${i+1}"><b data-x="${i}">✕</b></div>`).join('')}
+$('pages').onclick=e=>{const x=e.target.dataset.x;if(x=='p')pdfFile=null;else if(x)pages.splice(+x,1);render()};
+function toPdf(){const{jsPDF}=window.jspdf;let d;pages.forEach((p,i)=>{const o=p.w>p.h?'l':'p',W=o=='p'?210:297,H=o=='p'?297:210,k=Math.min(W/p.w,H/p.h),w=p.w*k,h=p.h*k;
+ i?d.addPage('a4',o):d=new jsPDF({unit:'mm',format:'a4',orientation:o});d.addImage(p.u,'JPEG',(W-w)/2,(H-h)/2,w,h)});return d.output('blob')}
+async function up(b,n,p){const m={name:n,parents:[p],mimeType:'application/pdf'},q='?fields=id,webViewLink&uploadType=',U='https://www.googleapis.com/upload/drive/v3/files'+q;
+ if(b.size<4e6){const f=new FormData;f.append('metadata',new Blob([JSON.stringify(m)],{type:'application/json'}));f.append('file',b);return api(U+'multipart',{method:'POST',body:f})}
+ const r=await fetch(U+'resumable',{method:'POST',headers:{Authorization:'Bearer '+tok,'Content-Type':'application/json'},body:JSON.stringify(m)});
+ return(await fetch(r.headers.get('Location'),{method:'PUT',body:b})).json()}
+const num=s=>{s=s.replace(/[^\d.,]/g,'');if(s.includes(','))s=s.replace(/\./g,'').replace(',','.');else if(/^\d{1,3}(\.\d{3})+$/.test(s))s=s.replace(/\./g,'');return parseFloat(s)};
+$('im').onblur=()=>{const n=num($('im').value);if(!isNaN(n))$('im').value=new Intl.NumberFormat('it-IT',{style:'currency',currency:'EUR'}).format(n)};
+$('sv').onclick=async()=>{try{await ensure();
+ const d=$('dt').value,ev=$('ev').value,fo=$('fo').value.trim(),de=$('de').value.trim(),im=num($('im').value),y=$('yr').value,Y=cfg.y[y];
+ if(!Y||!Y.s)throw Error('La cartella dell\'anno non è pronta: riseleziona l\'anno.');
+ if(!pdfFile&&!pages.length)throw Error('Aggiungi almeno una foto o un file.');
+ if(!d||!ev||!fo||!de||isNaN(im))throw Error('Compila tutti i campi, importo compreso.');
+ if(d.slice(0,4)!=y&&await modal(`<h3>Anno diverso</h3><p>La fattura è del ${d.slice(0,4)} ma hai selezionato il ${y}. Salvo comunque nel ${y}?</p>`,[['Sì, salva','y'],['Annulla','n','s']])!='y')return;
+ busy('Creo il PDF…');const blob=pdfFile||toPdf(),cl=s=>s.replace(/[\\/:*?"<>|]/g,'').trim().replace(/\s+/g,'-').slice(0,40),
+ nm=`${d}_${cl(ev)}_${cl(fo)}_${im.toFixed(2).replace('.',',')}.pdf`;
+ busy('Salvo il PDF su Drive…');const f=await up(blob,nm,Y.a);
+ busy('Aggiorno il riepilogo…');const[a,m,g]=d.split('-').map(Number);
+ await api(S+Y.s+'/values/Riepilogo!A:F:append?valueInputOption=USER_ENTERED&insertDataOption=INSERT_ROWS',{method:'POST',json:{values:[[Math.round((Date.UTC(a,m-1,g)-Date.UTC(1899,11,30))/864e5),ev,fo,de,im,`=HYPERLINK("${f.webViewLink}","Apri PDF")`]]}});
+ pages=[];pdfFile=null;render();['fo','de','im'].forEach(i=>$(i).value='');busy();await modal(`<h3>Fattura salvata</h3><p>${esc(nm)}</p>`,[['OK',0]])}
+ catch(e){err(e)}};
+// ---- avvio ----
+$('bl').onclick=async()=>{try{await auth({prompt:'select_account'});boot()}catch(e){err(e)}};
+$('bm').onclick=async()=>{const c=await modal('<h3>Menu</h3>',[['Cambia cartella di lavoro','f'],['Cambia foglio eventi','e'],['Aggiorna elenchi','r'],['Logout','o'],['Chiudi','x','s']]);
+ if(c=='f'&&await setupRoot()||c=='e'&&await setEv()||c=='r')init();if(c=='o')logout()};
+$('yr').onchange=init;
+$('bc').onclick=()=>$('fc').click();$('bu').onclick=()=>$('fu').click();
+$('fc').onchange=$('fu').onchange=e=>{const f=[...e.target.files];e.target.value='';addFiles(f).catch(err)};
+window.onload=()=>{gapi.load('picker');tc=google.accounts.oauth2.initTokenClient({client_id:C.ID,scope:SC,callback:r=>r.error?pend[1](r):pend[0](r),error_callback:e=>pend&&pend[1](e)});
+ const s=ls('sess');if(s&&s.exp>Date.now()){({email,tok,exp}=s);boot()}else showLogin();
+ if('serviceWorker'in navigator)navigator.serviceWorker.register('sw.js')};
+</script></body></html>
